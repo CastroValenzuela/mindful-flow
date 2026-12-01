@@ -37,20 +37,31 @@ const STEPS = [
   { id: 6, title: 'Prueba Gratis', desc: 'Activa tu acceso total a Saudade.' }
 ];
 
-const COMMON_TIMEZONES = [
-  "America/Mexico_City",
-  "America/Tijuana",
-  "America/Monterrey",
-  "America/Hermosillo",
-  "America/Cancun",
-  "America/Bogota",
-  "America/Lima",
-  "America/Buenos_Aires",
-  "America/Santiago",
-  "America/New_York",
-  "America/Los_Angeles",
-  "Europe/Madrid",
+const TIMEZONE_LABELS: Record<string, string> = {
+  "America/Mexico_City": "Ciudad de México / Centro (GMT-6)",
+  "America/Tijuana": "Tijuana / Pacífico (GMT-8)",
+  "America/Monterrey": "Monterrey / Noreste (GMT-6)",
+  "America/Hermosillo": "Hermosillo / Sonora (GMT-7)",
+  "America/Cancun": "Cancún / Sureste (GMT-5)",
+  "America/Bogota": "Bogotá / Colombia (GMT-5)",
+  "America/Lima": "Lima / Perú (GMT-5)",
+  "America/Buenos_Aires": "Buenos Aires / Argentina (GMT-3)",
+  "America/Santiago": "Santiago / Chile (GMT-3)",
+  "America/New_York": "Nueva York / Este (GMT-5)",
+  "America/Los_Angeles": "Los Ángeles / Pacífico (GMT-8)",
+  "Europe/Madrid": "Madrid / España (GMT+1)",
+};
+
+const SPECIALTY_CHIPS = [
+  'Psicología Clínica',
+  'Cognitivo-Conductual',
+  'Terapia de Pareja',
+  'Infanto-Juvenil',
+  'Psicoanálisis',
+  'Terapia Sistémica',
 ];
+
+const COMMON_TIMEZONES = Object.keys(TIMEZONE_LABELS);
 
 const PREFIXES = ['Psic.', 'Dr.', 'Dra.', 'Lic.'];
 
@@ -106,8 +117,9 @@ export default function Onboarding() {
   const [endTime, setEndTime] = useState('18:00');
 
   // Step 4 State: Booking Link (Slug)
+  const [skipSlug, setSkipSlug] = useState(false);
   const [slug, setSlug] = useState('');
-  const [slugStatus, setSlugStatus] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
+  const [slugStatus, setSlugStatus] = useState<'idle' | 'checking' | 'available' | 'taken' | 'error'>('idle');
 
   // Step 5 State: Legal Checkbox
   const [agreedToTerms, setAgreedToTerms] = useState(false);
@@ -151,22 +163,26 @@ export default function Onboarding() {
 
     const checkSlugAvailability = async () => {
       setSlugStatus('checking');
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('id')
-        .eq('slug', cleanSlug)
-        .not('id', 'eq', user?.id)
-        .maybeSingle();
+      try {
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('slug', cleanSlug)
+          .not('id', 'eq', user?.id)
+          .maybeSingle();
 
-      if (error) {
-        setSlugStatus('idle');
-        return;
-      }
+        if (error) {
+          setSlugStatus('error');
+          return;
+        }
 
-      if (data) {
-        setSlugStatus('taken');
-      } else {
-        setSlugStatus('available');
+        if (data) {
+          setSlugStatus('taken');
+        } else {
+          setSlugStatus('available');
+        }
+      } catch {
+        setSlugStatus('error');
       }
     };
 
@@ -185,13 +201,13 @@ export default function Onboarding() {
 
   const handleNext = () => {
     if (currentStep === 1) {
-      if (!fullName || !cedula || !orgName || !specialty) {
-        toast.error('Por favor, completa todos los campos para continuar.');
+      if (!fullName.trim() || !orgName.trim()) {
+        toast.error('Por favor ingresa tu nombre y el nombre de tu consultorio para continuar.');
         return;
       }
     } else if (currentStep === 2) {
       if (!skipService) {
-        if (!serviceName || !sessionPrice || isNaN(Number(sessionPrice)) || Number(sessionPrice) < 0) {
+        if (!serviceName.trim() || sessionPrice === '' || isNaN(Number(sessionPrice)) || Number(sessionPrice) < 0) {
           toast.error('Por favor ingresa un nombre y tarifa válida (no negativa).');
           return;
         }
@@ -212,17 +228,19 @@ export default function Onboarding() {
         }
       }
     } else if (currentStep === 4) {
-      if (!slug || slug.length < 3) {
-        toast.error('Por favor ingresa un enlace de reservas válido (mínimo 3 caracteres).');
-        return;
-      }
-      if (slugStatus === 'checking' || slugStatus === 'idle') {
-        toast.warning('Espera un momento a que verifiquemos el enlace.');
-        return;
-      }
-      if (slugStatus === 'taken') {
-        toast.error('El enlace ya está ocupado. Elige otro.');
-        return;
+      if (!skipSlug && slug.trim().length > 0) {
+        if (slug.trim().length < 3) {
+          toast.error('El enlace de reservas debe tener al menos 3 caracteres o puedes configurarlo después.');
+          return;
+        }
+        if (slugStatus === 'checking') {
+          toast.warning('Espera un momento a que verifiquemos el enlace.');
+          return;
+        }
+        if (slugStatus === 'taken') {
+          toast.error('El enlace ya está ocupado. Elige otro o pulsa "Configurar después".');
+          return;
+        }
       }
     }
     setDirection(1);
@@ -239,15 +257,12 @@ export default function Onboarding() {
   const handleSkip = () => {
     if (currentStep === 2) setSkipService(true);
     if (currentStep === 3) setSkipSchedule(true);
+    if (currentStep === 4) setSkipSlug(true);
     setDirection(1);
     setCurrentStep(prev => prev + 1);
   };
 
   const handleComplete = async () => {
-    if (!signatureData) {
-      toast.error('Tu firma digital es obligatoria.');
-      return;
-    }
     if (!agreedToTerms) {
       toast.error('Debes aceptar los Términos de Tratamiento de Datos Clínicos.');
       return;
@@ -256,46 +271,98 @@ export default function Onboarding() {
     setCurrentStep(6);
   };
 
+  const saveOnboardingData = async (options?: { skipAll?: boolean }) => {
+    const skipAll = options?.skipAll ?? false;
+    const effectiveFullName = fullName.trim() || profile?.full_name || user?.email?.split('@')[0] || 'Especialista';
+    const effectiveOrgName = orgName.trim() || organization?.name || 'Mi Consultorio';
+    const effectiveSlug = !skipAll && !skipSlug && slug.trim().length >= 3 && slugStatus !== 'taken'
+      ? slug.trim()
+      : (profile?.slug || null);
+
+    const { error: profileError } = await supabase.from('profiles').update({
+      prefix,
+      full_name: effectiveFullName,
+      cedula_profesional: cedula.trim() || profile?.cedula_profesional || null,
+      especialidad: specialty.trim() || profile?.especialidad || null,
+      signature_data: signatureData || profile?.signature_data || null,
+      slug: effectiveSlug,
+      onboarding_completed: true,
+      terms_accepted_at: agreedToTerms ? new Date().toISOString() : (profile?.terms_accepted_at || null),
+    }).eq('id', user?.id);
+    if (profileError) throw profileError;
+
+    const orgId = organization?.id || profile?.current_organization_id;
+    if (orgId) {
+      const orgSettings = {
+        ...(organization?.settings as Record<string, any> || {}),
+        timezone,
+        workingDays: (skipAll || skipSchedule) ? [1, 2, 3, 4, 5] : workingDays,
+        workingHours: (skipAll || skipSchedule) ? { start: '09:00', end: '18:00' } : { start: startTime, end: endTime },
+        defaultSessionDuration: (skipAll || skipService) ? 50 : parseInt(sessionDuration, 10),
+        defaultSessionPrice: (skipAll || skipService) ? 0 : (parseFloat(sessionPrice) || 0),
+        currency: (skipAll || skipService) ? 'MXN' : currency,
+      };
+      const { error: orgError } = await supabase
+        .from('organizations')
+        .update({ name: effectiveOrgName, settings: orgSettings })
+        .eq('id', orgId);
+      if (orgError) throw orgError;
+
+      if (!skipAll && !skipService && serviceName.trim()) {
+        const { error: serviceError } = await supabase.from('services').insert({
+          user_id: user?.id,
+          organization_id: orgId,
+          name: serviceName.trim(),
+          description: `Sesión ${modality}`,
+          duration: parseInt(sessionDuration, 10) || 50,
+          price: parseFloat(sessionPrice) || 0,
+          currency,
+          is_public: true,
+          color: 'violet',
+        });
+        if (serviceError) throw serviceError;
+      }
+    }
+
+    await refreshProfile();
+    await refreshOrganization();
+    return orgId;
+  };
+
+  const handleSkipOnboarding = async () => {
+    setIsSaving(true);
+    try {
+      await saveOnboardingData({ skipAll: true });
+      toast.success('¡Bienvenido a Saudade! Puedes completar tu perfil, horarios y firma cuando quieras en Configuración.');
+      navigate('/dashboard');
+    } catch (err: any) {
+      console.error('Error al omitir onboarding:', err);
+      toast.error('No se pudo guardar el progreso inicial. Intenta de nuevo.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleFinishWithoutCheckout = async () => {
+    setIsSaving(true);
+    try {
+      await saveOnboardingData({ skipAll: false });
+      toast.success('¡Configuración guardada! Puedes activar tu suscripción o editar ajustes cuando quieras en Configuración.');
+      navigate('/dashboard');
+    } catch (err: any) {
+      console.error('Error al finalizar onboarding:', err);
+      toast.error('No se pudo guardar la configuración. Intenta de nuevo.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const handleCheckout = async (planId: 'pro_monthly' | 'pro_annual') => {
     setIsSaving(true);
     try {
-      const { error: profileError } = await supabase.from('profiles').update({
-        prefix, 
-        full_name: fullName, 
-        cedula_profesional: cedula, 
-        especialidad: specialty, 
-        signature_data: signatureData, 
-        slug: slug || null,
-        terms_accepted_at: new Date().toISOString() // Save exact timestamp of legal consent
-      }).eq('id', user?.id);
-      if (profileError) throw profileError;
-
-      const orgId = organization?.id || profile?.current_organization_id;
-      if (orgId) {
-        const orgSettings = {
-          ...(organization?.settings as Record<string, any> || {}),
-          timezone,
-          workingDays: skipSchedule ? [1,2,3,4,5] : workingDays,
-          workingHours: skipSchedule ? { start: '09:00', end: '18:00' } : { start: startTime, end: endTime },
-          defaultSessionDuration: skipService ? 50 : parseInt(sessionDuration, 10),
-          defaultSessionPrice: skipService ? 0 : parseFloat(sessionPrice),
-          currency: skipService ? 'MXN' : currency
-        };
-        const { error: orgError } = await supabase.from('organizations').update({ name: orgName, settings: orgSettings }).eq('id', orgId);
-        if (orgError) throw orgError;
-
-        if (!skipService) {
-          const { error: serviceError } = await supabase.from('services').insert({
-            user_id: user?.id, organization_id: orgId, name: serviceName, description: `Sesión ${modality}`, duration: parseInt(sessionDuration, 10), price: parseFloat(sessionPrice), currency, is_public: true, color: 'violet'
-          });
-          if (serviceError) throw serviceError;
-        }
-      }
-      
+      const orgId = await saveOnboardingData({ skipAll: false });
       toast.success('¡Configuración completada!');
-      await refreshProfile();
-      await refreshOrganization();
-      
+
       const { data: sessionData, error: sessionError } = await supabase.functions.invoke('create-billing-session', {
         body: { organization_id: orgId, plan_id: planId, return_url: `${window.location.origin}/dashboard` }
       });
@@ -305,10 +372,9 @@ export default function Onboarding() {
       } else {
         throw new Error('No se pudo generar la sesión de pago');
       }
-      
     } catch (err: any) {
       console.error('Stripe billing session failed:', err);
-      toast.error('Facturación no disponible temporalmente. Por favor, intenta de nuevo más tarde o contacta a soporte.');
+      toast.error('Facturación no disponible temporalmente. Ya guardamos tu configuración; puedes entrar al Dashboard y suscribirte después.');
       setIsSaving(false);
     }
   };
@@ -409,18 +475,35 @@ export default function Onboarding() {
             : cn("max-w-3xl mx-auto p-6 md:p-12 lg:p-20 flex flex-col justify-center min-h-min pb-32", currentStep === 5 && "pb-12 pt-6")
         )}>
             
-            {/* Mobile Header Indicator */}
+            {/* Global Top Skip Action (Steps 1-5) */}
             {!isLastStep && (
-              <div className="lg:hidden flex items-center justify-between mb-8">
-                <div className="flex items-center gap-2">
-                   <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center">
-                      <Brain className="w-4 h-4 text-white" />
-                   </div>
-                   <span className="font-bold text-slate-900">Saudade</span>
+              <div className="flex items-center justify-between lg:justify-end mb-6 lg:mb-8">
+                <div className="lg:hidden flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center">
+                    <Brain className="w-4 h-4 text-white" />
+                  </div>
+                  <span className="font-bold text-slate-900">Saudade</span>
+                  <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2.5 py-0.5 rounded-full ml-1">
+                    {currentStep}/{STEPS.length}
+                  </span>
                 </div>
-                <span className="text-xs font-semibold text-slate-500 bg-slate-100 px-3 py-1 rounded-full">
-                  Paso {currentStep} de {STEPS.length}
-                </span>
+
+                <div className="flex flex-col items-end">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={handleSkipOnboarding}
+                    disabled={isSaving}
+                    className="text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl font-semibold text-xs sm:text-sm gap-1.5"
+                  >
+                    Omitir configuración
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Button>
+                  <span className="text-[11px] text-slate-400 hidden sm:inline">
+                    Podrás configurar todo después en Configuración
+                  </span>
+                </div>
               </div>
             )}
 
@@ -436,7 +519,11 @@ export default function Onboarding() {
                     transition={pageTransition}
                     className="w-full"
                   >
-                     <FreeTrialScreen onContinue={handleCheckout} isLoading={isSaving} />
+                     <FreeTrialScreen
+                       onContinue={handleCheckout}
+                       onSkipCheckout={handleFinishWithoutCheckout}
+                       isLoading={isSaving}
+                     />
                   </motion.div>
                ) : (
                   <motion.div 
@@ -482,17 +569,34 @@ export default function Onboarding() {
 
                            <div className="grid md:grid-cols-2 gap-6">
                               <div className="space-y-2">
-                                <Label className="text-slate-700 font-semibold flex items-center gap-2"><Building2 className="w-4 h-4"/> Clínica o Consultorio</Label>
+                                <Label className="text-slate-700 font-semibold flex items-center gap-2"><Building2 className="w-4 h-4"/> Clínica o Consultorio *</Label>
                                 <Input value={orgName} onChange={(e) => setOrgName(e.target.value)} placeholder="Ej. Consultorio MindCare" className="h-12 bg-white rounded-xl shadow-sm border-slate-200" />
                               </div>
                               <div className="space-y-2">
-                                <Label className="text-slate-700 font-semibold flex items-center gap-2"><GraduationCap className="w-4 h-4"/> Especialidad</Label>
+                                <Label className="text-slate-700 font-semibold flex items-center gap-2"><GraduationCap className="w-4 h-4"/> Especialidad <span className="text-xs font-normal text-slate-400">(Opcional)</span></Label>
                                 <Input value={specialty} onChange={(e) => setSpecialty(e.target.value)} placeholder="Ej. Psicología Clínica" className="h-12 bg-white rounded-xl shadow-sm border-slate-200" />
+                                <div className="flex flex-wrap gap-1.5 pt-1">
+                                  {SPECIALTY_CHIPS.map(chip => (
+                                    <button
+                                      key={chip}
+                                      type="button"
+                                      onClick={() => setSpecialty(chip)}
+                                      className={cn(
+                                        "text-[11px] px-2.5 py-1 rounded-full border transition-colors",
+                                        specialty === chip
+                                          ? "bg-primary/10 border-primary text-primary font-semibold"
+                                          : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+                                      )}
+                                    >
+                                      {chip}
+                                    </button>
+                                  ))}
+                                </div>
                               </div>
                            </div>
 
                            <div className="space-y-2">
-                              <Label className="text-slate-700 font-semibold text-sm">Cédula Profesional</Label>
+                              <Label className="text-slate-700 font-semibold text-sm">Cédula Profesional <span className="text-xs font-normal text-slate-400">(Opcional ahora — puedes agregarla después en Configuración)</span></Label>
                               <Input value={cedula} onChange={(e) => setCedula(e.target.value)} placeholder="Ej. 12345678" className="h-12 bg-white rounded-xl shadow-sm border-slate-200" />
                            </div>
                         </div>
@@ -616,7 +720,7 @@ export default function Onboarding() {
                                 <SelectContent>
                                   {timezoneOptions.map(tz => (
                                     <SelectItem key={tz} value={tz}>
-                                      {tz.replace('_', ' ')}
+                                      {TIMEZONE_LABELS[tz] || tz.replace('_', ' ')}
                                     </SelectItem>
                                   ))}
                                 </SelectContent>
@@ -629,19 +733,22 @@ export default function Onboarding() {
                      {currentStep === 4 && (
                         <div className="space-y-6">
                            <div className="space-y-2">
-                              <Label className="text-slate-700 font-semibold text-lg">Tu Enlace de Reservas Único</Label>
+                              <Label className="text-slate-700 font-semibold text-lg">Tu Enlace de Reservas Único <span className="text-xs font-normal text-slate-400">(Opcional)</span></Label>
                               <p className="text-sm text-slate-500">
-                                Este es el enlace que tus pacientes usarán para reservar citas contigo. Puedes cambiarlo ahora o después.
+                                Este es el enlace que tus pacientes usarán para reservar citas contigo. Puedes personalizarlo ahora o configurarlo después en Configuración.
                               </p>
                               
                               <div className="flex items-center gap-2 mt-4">
-                                <div className="bg-slate-100 border border-slate-200 text-slate-500 px-4 h-12 rounded-xl flex items-center font-medium select-none shrink-0 text-sm md:text-base">
+                                <div className="bg-slate-100 border border-slate-200 text-slate-500 px-3 sm:px-4 h-12 rounded-xl flex items-center font-medium select-none shrink-0 text-xs sm:text-sm md:text-base">
                                   saudade.mx/reservar/
                                 </div>
                                 <div className="flex-1 relative">
                                   <Input 
                                     value={slug} 
-                                    onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))} 
+                                    onChange={(e) => {
+                                      setSkipSlug(false);
+                                      setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''));
+                                    }} 
                                     className={cn(
                                       "h-12 bg-white rounded-xl shadow-sm border-slate-200 text-lg font-semibold pr-10",
                                       slugStatus === 'available' && "border-emerald-500 focus-visible:ring-emerald-500/20",
@@ -662,10 +769,13 @@ export default function Onboarding() {
                               </div>
                               
                               {slugStatus === 'taken' && (
-                                <p className="text-xs text-destructive mt-1">Este enlace ya está en uso. Prueba con otra combinación.</p>
+                                <p className="text-xs text-destructive mt-1">Este enlace ya está en uso. Prueba con otra combinación o pulsa «Configurar después».</p>
                               )}
                               {slugStatus === 'available' && (
                                 <p className="text-xs text-emerald-600 mt-1">¡El enlace está disponible!</p>
+                              )}
+                              {slugStatus === 'error' && (
+                                <p className="text-xs text-slate-500 mt-1">No pudimos validar disponibilidad ahora; puedes continuar y ajustarlo luego en Configuración.</p>
                               )}
                            </div>
 
@@ -677,8 +787,8 @@ export default function Onboarding() {
                                </div>
                                <div>
                                  <h5 className="font-bold text-slate-800 text-sm">{prefix} {fullName || 'Nombre Profesional'}</h5>
-                                 <p className="text-xs text-slate-500">{specialty || 'Tu Especialidad'}</p>
-                                 <p className="text-xs text-primary font-semibold mt-1">saudade.mx/perfil/{slug || '...'}</p>
+                                 <p className="text-xs text-slate-500">{specialty || 'Psicología / Salud Mental'}</p>
+                                 <p className="text-xs text-primary font-semibold mt-1">saudade.mx/perfil/{slug || 'tu-consultorio'}</p>
                                </div>
                              </div>
                            </div>
@@ -694,8 +804,8 @@ export default function Onboarding() {
                                   <ShieldCheck className="w-5 h-5 text-emerald-600" />
                                 </div>
                                 <div>
-                                  <Label className="text-slate-800 font-bold text-lg">Firma Digital</Label>
-                                  <p className="text-sm text-slate-500">Requerida por la NOM-024 para recetas y notas.</p>
+                                  <Label className="text-slate-800 font-bold text-lg">Firma Digital <span className="text-xs font-normal text-slate-400">(Opcional ahora)</span></Label>
+                                  <p className="text-sm text-slate-500">Requerida por la NOM-024 para recetas y notas. También puedes subir una imagen de tu firma después en Configuración.</p>
                                 </div>
                               </div>
                               <div className="bg-white rounded-3xl border border-slate-100 p-6 shadow-md ring-4 ring-slate-50/50">
@@ -711,7 +821,7 @@ export default function Onboarding() {
                                 className="mt-1 h-5 w-5 rounded-md border-slate-300 text-primary focus:ring-primary/20"
                               />
                               <label htmlFor="terms" className="text-sm text-slate-600 leading-normal cursor-pointer select-none">
-                                Confirmo que la firma digital trazada es mía y acepto los{" "}
+                                Acepto los{" "}
                                 <a href="/terminos" target="_blank" rel="noopener noreferrer" className="underline hover:text-primary transition-colors font-semibold">
                                   Términos y Condiciones de Uso
                                 </a>, la{" "}
@@ -736,7 +846,7 @@ export default function Onboarding() {
         {currentStep < 6 && (
           <div className="absolute bottom-0 left-0 w-full bg-white/80 backdrop-blur-xl border-t border-slate-200 p-4 px-6 md:px-12 lg:px-20 z-50">
             <div className="max-w-3xl mx-auto flex justify-between items-center w-full">
-              <div className="w-1/3">
+              <div className="w-1/4">
                 {currentStep > 1 && (
                   <Button variant="ghost" className="text-slate-500 hover:text-slate-800 font-medium px-0" onClick={handleBack}>
                     Regresar
@@ -744,19 +854,19 @@ export default function Onboarding() {
                 )}
               </div>
 
-              <div className="flex justify-end items-center gap-3 w-2/3">
-                {(currentStep === 2 || currentStep === 3) && (
-                  <Button variant="ghost" className="text-slate-500 hover:text-slate-800 font-medium hidden sm:flex" onClick={handleSkip}>
+              <div className="flex justify-end items-center gap-2 sm:gap-3 w-3/4">
+                {(currentStep === 2 || currentStep === 3 || currentStep === 4) && (
+                  <Button variant="ghost" className="text-slate-500 hover:text-slate-800 font-medium text-xs sm:text-sm px-2 sm:px-3" onClick={handleSkip}>
                     Configurar después
                   </Button>
                 )}
                 
                 {currentStep < 5 ? (
-                  <Button size="lg" className="rounded-xl px-8 gap-2 bg-slate-900 hover:bg-slate-800 text-white shadow-xl shadow-slate-900/20 hover:scale-105 transition-all duration-300 font-semibold" onClick={handleNext}>
+                  <Button size="lg" className="rounded-xl px-6 sm:px-8 gap-2 bg-slate-900 hover:bg-slate-800 text-white shadow-xl shadow-slate-900/20 hover:scale-105 transition-all duration-300 font-semibold" onClick={handleNext}>
                     Continuar <ArrowRight className="w-4 h-4" />
                   </Button>
                 ) : (
-                  <Button size="lg" className="rounded-xl px-8 gap-2 bg-primary hover:bg-primary/90 text-primary-foreground shadow-xl shadow-primary/20 hover:scale-105 transition-all duration-300 font-semibold" onClick={handleComplete}>
+                  <Button size="lg" className="rounded-xl px-6 sm:px-8 gap-2 bg-primary hover:bg-primary/90 text-primary-foreground shadow-xl shadow-primary/20 hover:scale-105 transition-all duration-300 font-semibold" onClick={handleComplete}>
                     <CheckCircle2 className="w-5 h-5" /> Comenzar
                   </Button>
                 )}

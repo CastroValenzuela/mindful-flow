@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils';
 
 interface FreeTrialScreenProps {
   onContinue: (planId: 'pro_monthly' | 'pro_annual') => Promise<void>;
+  onSkipCheckout?: () => Promise<void> | void;
   isLoading: boolean;
 }
 
@@ -14,7 +15,7 @@ const MONTHLY_EQUIVALENT = Math.round(ANNUAL_PRICE / 12); // 624
 const ANNUAL_SAVINGS = (MONTHLY_PRICE * 12) - ANNUAL_PRICE; // 1498
 const SAVINGS_PERCENT = Math.round((ANNUAL_SAVINGS / (MONTHLY_PRICE * 12)) * 100); // 16
 
-export default function FreeTrialScreen({ onContinue, isLoading }: FreeTrialScreenProps) {
+export default function FreeTrialScreen({ onContinue, onSkipCheckout, isLoading }: FreeTrialScreenProps) {
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>(() => {
     const savedPlan = localStorage.getItem('saudade_selected_plan');
     return savedPlan === 'pro_annual' ? 'annual' : 'monthly';
@@ -173,9 +174,21 @@ export default function FreeTrialScreen({ onContinue, isLoading }: FreeTrialScre
               {isLoading ? (
                 <><Loader2 className="w-5 h-5 mr-2 animate-spin" /> Procesando...</>
               ) : (
-                'Siguiente'
+                'Iniciar prueba gratis'
               )}
             </Button>
+
+            {onSkipCheckout && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="w-full h-10 rounded-xl text-sm font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                onClick={() => onSkipCheckout()}
+                disabled={isLoading}
+              >
+                Entrar al Dashboard y suscribirme después
+              </Button>
+            )}
             
             <p className="text-[10px] text-slate-400 text-center leading-tight mt-4">
               Todos los precios están en Pesos Mexicanos (MXN). Al continuar, aceptas los{' '}
